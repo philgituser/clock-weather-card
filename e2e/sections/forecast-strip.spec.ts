@@ -207,7 +207,7 @@ test.describe('forecast_strip section', () => {
       .toBeLessThanOrEqual(58)
   })
 
-  test('keeps the sunset column through its minute and drops it afterwards', async ({ page, setupCard, clockWeatherCard }) => {
+  test('keeps the existing strip through the sunset minute and redraws when the column expires', async ({ page, setupCard, clockWeatherCard }) => {
     const now = new Date('2025-09-14T18:40:00Z')
     await setupCard({
       date: now,
@@ -232,11 +232,17 @@ test.describe('forecast_strip section', () => {
     await expect(columns.nth(1)
       .locator('.label ha-icon'))
       .toHaveAttribute('icon', 'mdi:arrow-down')
+    const previousItem = await columns.nth(0)
+      .evaluateHandle(element => Reflect.get(element, 'item'))
 
     await page.clock.setFixedTime(new Date('2025-09-14T18:41:00Z'))
     await page.clock.runFor('01:00')
     await expect(sunset)
       .toHaveCount(1)
+    expect(await columns.nth(0)
+      .evaluate((element, item) => Reflect.get(element, 'item') === item, previousItem))
+      .toBe(true)
+    await previousItem.dispose()
 
     await page.clock.setFixedTime(new Date('2025-09-14T18:42:00Z'))
     await page.clock.runFor('01:00')

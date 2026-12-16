@@ -37,8 +37,11 @@ export function startClock(needsSeconds: boolean, onTick: () => void): ClockHand
   return { stop: () => clearTimeout(timeoutId) }
 }
 
+export const minuteStart = (date: DateTime): number =>
+  date.toMillis() - date.second * 1000 - date.millisecond
+
 export const minuteChanged = (next?: DateTime, prev?: DateTime): boolean =>
-  !next || !prev || !next.hasSame(prev, 'minute')
+  !next || !prev || next.zoneName !== prev.zoneName || minuteStart(next) !== minuteStart(prev)
 
 export const isValidTimeZone = (timeZone: string): boolean =>
   DateTime.now()

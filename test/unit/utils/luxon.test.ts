@@ -25,4 +25,9 @@ describe('minuteChanged', () => {
     expect(minuteChanged(at('2025-06-15T12:00:00'), undefined))
       .toBe(true)
   })
+
+  it('distinguishes the two occurrences of the same local minute when clocks fall back', () => {
+    expect(minuteChanged(at('2025-10-26T02:15:00+01:00'), at('2025-10-26T02:15:00+02:00')))
+      .toBe(true)
+  })
 })

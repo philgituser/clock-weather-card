@@ -11,10 +11,13 @@ import translationsService from '@/service/translations-service'
 import type { ForecastStripItem, SectionForecastType } from '@/types'
 import { customElement } from '@/utils/custom-element'
 import { forecastAttributeValue, formatWithUnit } from '@/utils/forecast-attributes'
+import { minuteStart } from '@/utils/luxon'
 import { formatNumber } from '@/utils/number'
 
 @customElement('clock-weather-card-forecast-strip')
 class ClockWeatherCardForecastStrip extends AbstractForecastSection {
+  private sunMarkerMinutes: number[] = []
+
   protected resolveForecastType(): SectionForecastType {
     return this.config.forecast_strip.forecast_type
   }
@@ -26,6 +29,12 @@ class ClockWeatherCardForecastStrip extends AbstractForecastSection {
   protected requiredAttribute(): string | null {
     const { attribute, attributeRequired } = this.config.forecast_strip
     return attributeRequired ? attribute : null
+  }
+
+  protected sunMarkerChanged(previous: DateTime): boolean {
+    const before = minuteStart(previous)
+    const now = minuteStart(this.currentDate)
+    return this.sunMarkerMinutes.some(at => (at >= before) !== (at >= now))
   }
 
   protected renderSkeleton(): TemplateResult {
@@ -45,11 +54,12 @@ class ClockWeatherCardForecastStrip extends AbstractForecastSection {
   }
 
   protected renderForecast(_entityId: string, forecastType: SectionForecastType): TemplateResult {
-    const { sun_entity, timeZone, locale, temperatureUnit, temperatureSensor } = this.config
+    const { locale, temperatureUnit, temperatureSensor } = this.config
     const { count, animated_icons, weather_icon_type, round_temperatures, hide_sunrise_sunset, time_pattern, attribute, hide_attribute, attribute_icon, attribute_color, attribute_unit } = this.config.forecast_strip
     const now = this.currentDate
 
     const visible = this.visibleRows(count, time_pattern)
+    this.sunMarkerMinutes = []
     if (visible.length === 0) return html``
 
     const roundTemperature = (t: number | null): string | null => t === null ? null : formatNumber(round_temperatures ? Math.round(t) : t, this.config)
@@ -87,9 +97,15 @@ class ClockWeatherCardForecastStrip extends AbstractForecastSection {
     const lastAt = visible[visible.length - 1].at
     const { sunrise, sunset } = hide_sunrise_sunset || forecastType !== 'hourly'
       ? { sunrise: null, sunset: null }
-      : hassService.getNextSunEvents(this.hass, sun_entity, timeZone)
+      : this.getForecastSunEvents()
+    const nowMinute = minuteStart(now)
     const sunItems = ([['sunrise', sunrise], ['sunset', sunset]] as const)
-      .flatMap(([kind, at]) => at && at.startOf('minute') >= now.startOf('minute') && at <= lastAt ? [{ kind, at }] : [])
+      .flatMap(([kind, at]) => {
+        if (!at || at > lastAt) return []
+        const minute = minuteStart(at)
+        this.sunMarkerMinutes.push(minute)
+        return minute >= nowMinute ? [{ kind, at }] : []
+      })
       .map(({ kind, at }): { at: DateTime, item: ForecastStripItem } => ({
         at,
         item: {

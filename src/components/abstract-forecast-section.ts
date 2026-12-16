@@ -12,6 +12,7 @@ import { DateTime } from 'luxon'
 import AbstractClockWeatherCardComponent from '@/components/abstract-clock-weather-card-components'
 import { configContext, hassContext } from '@/context'
 import forecastSubscriptionService from '@/service/forecast-subscription-service'
+import type { SunEvents } from '@/service/hass-service'
 import hassService from '@/service/hass-service'
 import logger from '@/service/logger'
 import translationsService from '@/service/translations-service'
@@ -31,6 +32,26 @@ export interface ForecastRow {
 
 type TimedForecast = Pick<ForecastRow, 'forecast' | 'at'>
 
+interface ForecastSun {
+  entityId: string
+  timeZone: string
+  nextRising: string | null
+  nextSetting: string | null
+  events?: SunEvents
+  nightByTime: WeakMap<DateTime, boolean>
+}
+
+interface VisibleForecast {
+  timed: TimedForecast[]
+  bucket: number | string | null
+  count: number
+  timePattern: string
+  labelToday: boolean
+  sun: ForecastSun | undefined
+  isNightNow: boolean
+  rows: ForecastRow[]
+}
+
 abstract class AbstractForecastSection extends AbstractClockWeatherCardComponent {
   @consume({ context: hassContext, subscribe: true }) @state() protected hass!: HomeAssistant
   @consume({ context: configContext, subscribe: true }) @state() protected config!: ResolvedConfig
@@ -49,6 +70,8 @@ abstract class AbstractForecastSection extends AbstractClockWeatherCardComponent
     sourceUnit: string | null
     rows: TimedForecast[]
   }
+  private forecastSun?: ForecastSun
+  private visibleForecast?: VisibleForecast
 
   protected abstract resolveForecastType(): SectionForecastType
   protected abstract resolveEntityId(): string
@@ -86,25 +109,41 @@ abstract class AbstractForecastSection extends AbstractClockWeatherCardComponent
     }
   }
 
+  protected shouldUpdate(changed: PropertyValues<this>): boolean {
+    const previous = this.visibleForecast
+    if (!previous || changed.size !== 1 || !changed.has('currentDate')) return true
+    return this.visibleRows(previous.count, previous.timePattern, previous.labelToday) !== previous.rows
+      || this.sunMarkerChanged(changed.get('currentDate') as DateTime)
+  }
+
+  protected sunMarkerChanged(_previous: DateTime): boolean {
+    return false
+  }
+
   /** Hourly: the entry at or before now ("Now") plus upcoming hours. Daily: today ("Today") onwards. Temperatures are in the configured unit. */
   protected visibleRows(count: number, timePattern: string, labelToday = true): ForecastRow[] {
     const now = this.currentDate
     const { locale, sun_entity } = this.config
     const timed = this.getNormalizedForecasts()
+    const bucket = this.resolveForecastType() === 'hourly' ? timed.findIndex(({ at }) => at > now) : now.toISODate()
+    const sun = typeof bucket === 'number' ? this.getForecastSun() : undefined
+    const isNightNow = hassService.isNight(this.hass, sun_entity)
+    const cached = this.visibleForecast
+    if (cached && cached.timed === timed && cached.bucket === bucket && cached.count === count && cached.timePattern === timePattern
+      && cached.labelToday === labelToday && cached.sun === sun && cached.isNightNow === isNightNow
+      // Check the visible flags too, in case the provider returns hourly entries out of order.
+      && (typeof bucket !== 'number' || cached.rows.every(row => row.isCurrent === (row.at <= now)))) return cached.rows
+
     const warnIfNoRows = (rowCount: number): void => {
       if (rowCount > 0 || timed.length === 0) return
       logger.warn(`No current or upcoming ${this.resolveForecastType()} forecast entries for "${this.resolveEntityId()}"`)
     }
 
-    if (this.resolveForecastType() === 'hourly') {
-      const firstFutureIdx = timed.findIndex(({ at }) => at > now)
-      if (firstFutureIdx === -1) {
-        warnIfNoRows(0)
-        return []
-      }
-      const start = Math.max(0, firstFutureIdx - 1)
+    let rows: ForecastRow[]
+    if (typeof bucket === 'number') {
+      const start = Math.max(0, bucket - 1)
       const nowLabel = translationsService.t(locale, 'misc.now')
-      return timed.slice(start, start + count)
+      rows = (bucket === -1 ? [] : timed.slice(start, start + count))
         .map(({ forecast, at }) => {
           const isCurrent = at <= now
           return {
@@ -113,28 +152,49 @@ abstract class AbstractForecastSection extends AbstractClockWeatherCardComponent
             isCurrent,
             label: isCurrent ? nowLabel : at.toFormat(timePattern),
             // The "Now" entry may have started before sunrise/sunset, so it follows the live sun state like the header.
-            isNight: hassService.isNight(this.hass, sun_entity, isCurrent ? undefined : at),
+            isNight: isCurrent ? isNightNow : this.isFutureNight(sun!, at),
+          }
+        })
+    } else {
+      const todayLabel = translationsService.t(locale, 'misc.today')
+      rows = timed.filter(({ at }) => at.toISODate()! >= bucket!)
+        .slice(0, count)
+        .map(({ forecast, at }) => {
+          const isCurrent = at.toISODate() === bucket
+          return {
+            forecast,
+            at,
+            isCurrent,
+            label: isCurrent && labelToday ? todayLabel : at.toFormat('ccc'),
+            // A daily entry's `datetime` is only a day marker, so day/night can't be derived from it.
+            isNight: isCurrent && isNightNow,
           }
         })
     }
+    warnIfNoRows(rows.length)
+    this.visibleForecast = { timed, bucket, count, timePattern, labelToday, sun, isNightNow, rows }
+    return rows
+  }
 
-    const todayIso = now.toISODate()!
-    const todayLabel = translationsService.t(locale, 'misc.today')
-    const upcoming = timed.filter(({ at }) => at.toISODate()! >= todayIso)
-    warnIfNoRows(upcoming.length)
-    return upcoming
-      .slice(0, count)
-      .map(({ forecast, at }) => {
-        const isCurrent = at.toISODate() === todayIso
-        return {
-          forecast,
-          at,
-          isCurrent,
-          label: isCurrent && labelToday ? todayLabel : at.toFormat('ccc'),
-          // A daily entry's `datetime` is only a day marker, so day/night can't be derived from it.
-          isNight: isCurrent && hassService.isNight(this.hass, sun_entity),
-        }
-      })
+  private getForecastSun(): ForecastSun {
+    const { sun_entity: entityId, timeZone } = this.config
+    const nextRising = hassService.getEntityAttributeString(this.hass, entityId, 'next_rising')
+    const nextSetting = hassService.getEntityAttributeString(this.hass, entityId, 'next_setting')
+    const cached = this.forecastSun
+    if (cached && cached.entityId === entityId && cached.timeZone === timeZone && cached.nextRising === nextRising && cached.nextSetting === nextSetting) return cached
+    return this.forecastSun = { entityId, timeZone, nextRising, nextSetting, nightByTime: new WeakMap() }
+  }
+
+  protected getForecastSunEvents(sun = this.getForecastSun()): SunEvents {
+    return sun.events ??= hassService.getNextSunEvents(this.hass, sun.entityId, sun.timeZone)
+  }
+
+  private isFutureNight(sun: ForecastSun, at: DateTime): boolean {
+    const cached = sun.nightByTime.get(at)
+    if (cached !== undefined) return cached
+    const isNight = hassService.isNightAt(at, this.getForecastSunEvents(sun))
+    sun.nightByTime.set(at, isNight)
+    return isNight
   }
 
   private getNormalizedForecasts(): TimedForecast[] {

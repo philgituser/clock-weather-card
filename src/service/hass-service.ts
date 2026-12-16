@@ -14,6 +14,8 @@ const FORECAST_FEATURE_BIT: Record<ForecastType, WeatherEntityFeature> = {
 
 type UnitSource = { attribute: string } | { fixed: string }
 
+export type SunEvents = { sunrise: DateTime | null, sunset: DateTime | null }
+
 // custom-card-helpers' HomeAssistant predates the entity registry display entries.
 type HassEntities = { entities?: Record<string, { display_precision?: number } | undefined> }
 
@@ -41,14 +43,17 @@ class HassService {
       return false
     }
     if (at === undefined) return sun.state === 'below_horizon'
-    const { sunrise, sunset } = this.getNextSunEvents(hass, sunEntityId, at.zone)
+    return this.isNightAt(at, this.getNextSunEvents(hass, sunEntityId, at.zone))
+  }
+
+  public isNightAt(at: DateTime, { sunrise, sunset }: SunEvents): boolean {
     if (!sunrise || !sunset) return false
     // Shifts an event by whole days to its last occurrence at or before `at`, so a sunset after midnight still counts.
     const lastBefore = (event: DateTime): DateTime => event.minus({ days: Math.ceil(event.diff(at, 'days').days) })
     return lastBefore(sunset) > lastBefore(sunrise)
   }
 
-  public getNextSunEvents(hass: HomeAssistant, sunEntityId: string, zone: Zone | string): { sunrise: DateTime | null, sunset: DateTime | null } {
+  public getNextSunEvents(hass: HomeAssistant, sunEntityId: string, zone: Zone | string): SunEvents {
     const parse = (attribute: string): DateTime | null => {
       const iso = this.getEntityAttributeString(hass, sunEntityId, attribute)
       const dt = iso === null ? null : DateTime.fromISO(iso, { zone })
