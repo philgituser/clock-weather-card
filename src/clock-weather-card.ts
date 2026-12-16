@@ -49,7 +49,20 @@ console.info(
 
 @customElement('clock-weather-card')
 export class ClockWeatherCard extends LitElement {
-  @property({ attribute: false }) public hass!: HomeAssistant
+  private _hass!: HomeAssistant
+  private watchedEntityIds: string[] = []
+
+  public get hass(): HomeAssistant {
+    return this._hass
+  }
+
+  @property({ attribute: false, noAccessor: true })
+  public set hass(value: HomeAssistant) {
+    const previous = this._hass
+    this._hass = value
+    if (this._relevantHassChanged()) this.requestUpdate('hass', previous)
+  }
+
   // HA replaces `hass` on every state change in the instance; consumers only get it when something they read changed.
   @provide({ context: hassContext }) private providedHass?: HomeAssistant
   @state() private config?: ClockWeatherCardConfig
@@ -156,7 +169,7 @@ export class ClockWeatherCard extends LitElement {
     if (!changed.has('config') && this.resolved && !this._relevantHassChanged()) return
     const previous = this.resolved
     this._resolveConfig()
-    if (this._relevantHassChanged()) this.providedHass = this.hass
+    if (changed.has('config') || this._relevantHassChanged()) this.providedHass = this.hass
     // A new resolved config can change the tick interval (HH:mm vs HH:mm:ss), locale or time zone - restart.
     if (this.resolved !== previous) this._stopClock()
     this._tryStart()
@@ -170,6 +183,10 @@ export class ClockWeatherCard extends LitElement {
       if (!deepEqual(next, this.resolved)) {
         logger.debug('Resolved config', next)
         this.resolved = next
+        const { entity, sun_entity, temperatureSensor, forecast_strip, forecast_list, header } = next
+        const segmentEntities = header.rows.flatMap(row => row.segments.map(seg => 'entity_id' in seg ? seg.entity_id : undefined))
+        this.watchedEntityIds = [...new Set([entity, sun_entity, temperatureSensor, forecast_strip.weather_entity, forecast_list.weather_entity, ...segmentEntities]
+          .filter(id => id != null))]
       }
       this.providedConfig = this.resolved
       this.error = undefined
@@ -184,18 +201,13 @@ export class ClockWeatherCard extends LitElement {
   private _relevantHassChanged(): boolean {
     const prev = this.providedHass
     const next = this.hass
-    if (!prev || !this.resolved) return true
+    if (!prev || !next || !this.resolved) return true
     if (prev.connection !== next.connection || prev.config !== next.config || prev.language !== next.language || prev.locale !== next.locale) return true
-
-    const { entity, sun_entity, temperatureSensor, forecast_strip, forecast_list, header } = this.resolved
-    const segmentEntities = header.rows.flatMap(row => row.segments.map(seg => 'entity_id' in seg ? seg.entity_id : undefined))
-    const watched = [entity, sun_entity, temperatureSensor, forecast_strip.weather_entity, forecast_list.weather_entity, ...segmentEntities]
-      .filter(id => id != null)
 
     const stateChanged = (id: string): boolean => prev.states[id] !== next.states[id]
     // Display precision lives in the entity registry, not the state object, so it changes independently.
     const precisionChanged = (id: string): boolean => hassService.getDisplayPrecision(prev, id) !== hassService.getDisplayPrecision(next, id)
-    return watched.some(id => stateChanged(id) || precisionChanged(id))
+    return this.watchedEntityIds.some(id => stateChanged(id) || (prev.entities !== next.entities && precisionChanged(id)))
   }
 
   // Idempotent - safe to call from any lifecycle hook. An update queued before disconnect still runs afterwards, so it must not start a clock.

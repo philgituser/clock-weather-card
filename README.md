@@ -358,7 +358,7 @@ sections:
 
 #### Snowy day
 
-`weather_animation` animates the current weather behind the card, here snow drifting down.
+`weather_animation` animates the current weather behind the card, here snow drifting down. The background draws at up to about 30 frames per second at a capped resolution and pauses when the card is offscreen or the page is hidden.
 
 <img src="docs/previews/example-weather-animation.gif" alt="Snow drifting down behind the card" width="500">
 

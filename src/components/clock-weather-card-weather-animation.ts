@@ -10,6 +10,8 @@ import { BOLT_LIFE, createScene, DROP_LENGTH, DROPLET_LIFE, type Effects, type S
 // Simulated before the first frame so the card starts mid-shower instead of with an empty sky.
 const PREWARM_SECONDS = 2
 const MAX_FRAME_SECONDS = 0.05
+const FRAME_INTERVAL_MS = 1000 / 30
+const MAX_PIXEL_RATIO = 1.5
 const SUN_COLOR = [253, 184, 19]
 const SUN_RAYS = 12
 // How far outside the card's top left corner the sun sits.
@@ -26,6 +28,10 @@ export class ClockWeatherCardWeatherAnimation extends AbstractClockWeatherCardCo
   private loop = 0
   private color = '#000'
   private resizeObserver?: ResizeObserver
+  private intersectionObserver?: IntersectionObserver
+  private onScreen = true
+  private reducedMotion?: MediaQueryList
+  private context?: CanvasRenderingContext2D
   private softCanvas?: HTMLCanvasElement
 
   protected render(): TemplateResult {
@@ -35,6 +41,19 @@ export class ClockWeatherCardWeatherAnimation extends AbstractClockWeatherCardCo
   public connectedCallback(): void {
     super.connectedCallback()
     this.setAttribute('aria-hidden', 'true')
+    this.onScreen = true
+    this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    if (this.reducedMotion.addEventListener) this.reducedMotion.addEventListener('change', this.syncAnimation)
+    else this.reducedMotion.addListener(this.syncAnimation)
+    document.addEventListener('visibilitychange', this.syncAnimation)
+    if (typeof IntersectionObserver !== 'undefined') {
+      this.intersectionObserver = new IntersectionObserver(([entry], observer) => {
+        if (observer !== this.intersectionObserver) return
+        this.onScreen = entry.isIntersecting
+        this.syncAnimation()
+      })
+      this.intersectionObserver.observe(this)
+    }
     // A reconnect restarts right away; the first connect has no canvas yet and waits for the observer's initial call.
     if (this.hasUpdated) this.reset()
     this.resizeObserver = new ResizeObserver(() => {
@@ -46,6 +65,11 @@ export class ClockWeatherCardWeatherAnimation extends AbstractClockWeatherCardCo
   public disconnectedCallback(): void {
     super.disconnectedCallback()
     this.resizeObserver?.disconnect()
+    this.intersectionObserver?.disconnect()
+    this.intersectionObserver = undefined
+    document.removeEventListener('visibilitychange', this.syncAnimation)
+    if (this.reducedMotion?.removeEventListener) this.reducedMotion.removeEventListener('change', this.syncAnimation)
+    else this.reducedMotion?.removeListener(this.syncAnimation)
     this.stop()
   }
 
@@ -58,11 +82,11 @@ export class ClockWeatherCardWeatherAnimation extends AbstractClockWeatherCardCo
     const canvas = this.querySelector('canvas')
     const { clientWidth: width, clientHeight: height } = this
     if (!canvas || !width || !height) return
-    const ratio = window.devicePixelRatio || 1
+    const ratio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO)
     canvas.width = Math.round(width * ratio)
     canvas.height = Math.round(height * ratio)
-    canvas.getContext('2d')
-      ?.setTransform(ratio, 0, 0, ratio, 0, 0)
+    this.context = canvas.getContext('2d') ?? undefined
+    this.context?.setTransform(ratio, 0, 0, ratio, 0, 0)
     this.color = getComputedStyle(this)
       .getPropertyValue('--primary-text-color')
       .trim() || '#000'
@@ -70,8 +94,13 @@ export class ClockWeatherCardWeatherAnimation extends AbstractClockWeatherCardCo
     this.scene = createScene(this.effects, width, height, this.wind, seededRandom(1))
     for (let t = 0; t < PREWARM_SECONDS; t += 1 / 60) step(this.scene, 1 / 60)
     this.draw()
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    if (this.frame === undefined) {
+    this.syncAnimation()
+  }
+
+  private syncAnimation = (): void => {
+    if (!this.scene || !this.isConnected || !this.onScreen || document.hidden || this.reducedMotion?.matches) {
+      if (this.frame !== undefined) this.stop()
+    } else if (this.frame === undefined) {
       logger.debug('Starting weather animation', this.effects)
       this.start()
     }
@@ -84,11 +113,13 @@ export class ClockWeatherCardWeatherAnimation extends AbstractClockWeatherCardCo
     let last: number | undefined
     const tick = (now: number): void => {
       if (loop !== this.loop) return
-      // Capped so a frame after a stall (background tab, slow tablet) doesn't teleport the particles.
-      const dt = last === undefined ? 0 : Math.min((now - last) / 1000, MAX_FRAME_SECONDS)
-      last = now
-      if (this.scene) step(this.scene, dt)
-      this.draw()
+      const elapsed = last === undefined ? 0 : now - last
+      // Allow normal refresh-rate rounding at 30 fps. The physics step is capped after stalls.
+      if (last === undefined || elapsed >= FRAME_INTERVAL_MS - 0.5) {
+        last = now
+        if (this.scene) step(this.scene, Math.min(elapsed / 1000, MAX_FRAME_SECONDS))
+        this.draw()
+      }
       this.frame = requestAnimationFrame(tick)
     }
     this.frame = requestAnimationFrame(tick)
@@ -101,8 +132,7 @@ export class ClockWeatherCardWeatherAnimation extends AbstractClockWeatherCardCo
   }
 
   private draw(): void {
-    const ctx = this.querySelector('canvas')
-      ?.getContext('2d')
+    const ctx = this.context
     const scene = this.scene
     if (!ctx || !scene) return
     ctx.clearRect(0, 0, scene.width, scene.height)

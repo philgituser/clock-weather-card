@@ -216,22 +216,49 @@ describe('ClockWeatherCard timer behavior', () => {
       const card = await createCard({
         sections: { header: { rows: [{ segments: [{ type: 'entity', entity_id: 'sensor.outside' }] }] } },
       })
+      const requestUpdate = vi.spyOn(card as unknown as { requestUpdate: () => void }, 'requestUpdate')
       const pushStates = (states: Record<string, unknown>): void => {
         card.hass = { ...card.hass as object, states: { ...(card.hass as { states: object }).states, ...states } }
         card.willUpdate(new Map([['hass', undefined]]))
       }
       pushStates({ 'sensor.outside': { state: '20' } })
       const hass = card.hass
+      requestUpdate.mockClear()
 
       pushStates({ 'light.kitchen': { state: 'on' } })
       expect(card.providedHass)
         .toBe(hass)
+      expect(requestUpdate)
+        .not.toHaveBeenCalled()
 
       pushStates({ 'sensor.outside': { state: '21' } })
       expect(card.providedHass)
         .toBe(card.hass)
+      expect(requestUpdate)
+        .toHaveBeenCalledOnce()
 
       pushStates({ 'weather.home': { state: 'rainy' } })
+      expect(card.providedHass)
+        .toBe(card.hass)
+    })
+
+    it('updates on a registry precision change for a displayed sensor', async () => {
+      const card = await createCard({ additional_sensors: { temperature: 'sensor.temperature' } })
+      card.hass = {
+        ...card.hass as object,
+        states: {
+          ...(card.hass as { states: object }).states,
+          'sensor.temperature': { state: '20.4', attributes: { unit_of_measurement: '°C' } },
+        },
+        entities: { 'sensor.temperature': { display_precision: 0 } },
+      }
+      card.willUpdate(new Map([['hass', undefined]]))
+      const requestUpdate = vi.spyOn(card as unknown as { requestUpdate: () => void }, 'requestUpdate')
+
+      card.hass = { ...card.hass as object, entities: { 'sensor.temperature': { display_precision: 1 } } }
+      card.willUpdate(new Map([['hass', undefined]]))
+      expect(requestUpdate)
+        .toHaveBeenCalledOnce()
       expect(card.providedHass)
         .toBe(card.hass)
     })

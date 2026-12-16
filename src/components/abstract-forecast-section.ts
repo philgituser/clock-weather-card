@@ -29,6 +29,8 @@ export interface ForecastRow {
   isNight: boolean
 }
 
+type TimedForecast = Pick<ForecastRow, 'forecast' | 'at'>
+
 abstract class AbstractForecastSection extends AbstractClockWeatherCardComponent {
   @consume({ context: hassContext, subscribe: true }) @state() protected hass!: HomeAssistant
   @consume({ context: configContext, subscribe: true }) @state() protected config!: ResolvedConfig
@@ -41,6 +43,12 @@ abstract class AbstractForecastSection extends AbstractClockWeatherCardComponent
   private unsubscribe: (() => void) | null = null
   private subscribedKey: string | null = null
   private failedEntityState: HassEntity | null = null
+  private normalizedForecasts?: {
+    payload: WeatherForecast[]
+    config: ResolvedConfig
+    sourceUnit: string | null
+    rows: TimedForecast[]
+  }
 
   protected abstract resolveForecastType(): SectionForecastType
   protected abstract resolveEntityId(): string
@@ -81,16 +89,8 @@ abstract class AbstractForecastSection extends AbstractClockWeatherCardComponent
   /** Hourly: the entry at or before now ("Now") plus upcoming hours. Daily: today ("Today") onwards. Temperatures are in the configured unit. */
   protected visibleRows(count: number, timePattern: string, labelToday = true): ForecastRow[] {
     const now = this.currentDate
-    const { locale, timeZone, sun_entity, temperatureUnit } = this.config
-    const sourceUnit = hassService.getEntityAttributeString(this.hass, this.resolveEntityId(), 'temperature_unit')
-    const convert = (t: number): number => convertTemperature(t, sourceUnit, temperatureUnit)
-    const timed = this.forecasts.map(forecast => ({
-      forecast: Object.fromEntries(Object.entries(forecast)
-        .map(([key, value]) => [key, typeof value === 'number' && (key === 'templow' || hassService.isWeatherTemperatureAttribute(key)) ? convert(value) : value])) as unknown as WeatherForecast,
-      at: DateTime.fromISO(forecast.datetime)
-        .setLocale(locale)
-        .setZone(timeZone),
-    }))
+    const { locale, sun_entity } = this.config
+    const timed = this.getNormalizedForecasts()
     const warnIfNoRows = (rowCount: number): void => {
       if (rowCount > 0 || timed.length === 0) return
       logger.warn(`No current or upcoming ${this.resolveForecastType()} forecast entries for "${this.resolveEntityId()}"`)
@@ -135,6 +135,24 @@ abstract class AbstractForecastSection extends AbstractClockWeatherCardComponent
           isNight: isCurrent && hassService.isNight(this.hass, sun_entity),
         }
       })
+  }
+
+  private getNormalizedForecasts(): TimedForecast[] {
+    const sourceUnit = hassService.getEntityAttributeString(this.hass, this.resolveEntityId(), 'temperature_unit')
+    const cached = this.normalizedForecasts
+    if (cached && cached.payload === this.forecasts && cached.config === this.config && cached.sourceUnit === sourceUnit) return cached.rows
+
+    const { locale, timeZone, temperatureUnit } = this.config
+    const convert = (t: number): number => convertTemperature(t, sourceUnit, temperatureUnit)
+    const rows = this.forecasts.map(forecast => ({
+      forecast: Object.fromEntries(Object.entries(forecast)
+        .map(([key, value]) => [key, typeof value === 'number' && (key === 'templow' || hassService.isWeatherTemperatureAttribute(key)) ? convert(value) : value])) as unknown as WeatherForecast,
+      at: DateTime.fromISO(forecast.datetime)
+        .setLocale(locale)
+        .setZone(timeZone),
+    }))
+    this.normalizedForecasts = { payload: this.forecasts, config: this.config, sourceUnit, rows }
+    return rows
   }
 
   protected forecastAttributeUnit(attribute: string): string | null {
